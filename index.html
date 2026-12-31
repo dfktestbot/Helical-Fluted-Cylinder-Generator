@@ -68,10 +68,13 @@ footer{padding:0 15px 16px;color:var(--muted);font-size:11px}
    <option value="Ripple">Ripple (12° variation, 3 cycles)</option>
   </select>
   <div class="small" style="margin-top:5px">Sets twist variation and twist cycles, same as the Fusion dialog.</div></div>
- <div class="control"><div class="control-head"><label for="revs">Base revolutions per section</label><span class="value" id="revsVal"></span></div><input id="revs" type="range" min="1" max="4" step="1" value="1"></div>
+ <div class="control"><div class="control-head"><label for="revs">Base revolutions per section</label><span class="value" id="revsVal"></span></div><input id="revs" type="range" min="0" max="4" step="0.25" value="1"></div>
  <div class="control"><div class="control-head"><label for="intervals">Intervals per revolution</label><span class="value" id="intervalsVal"></span></div><input id="intervals" type="range" min="4" max="120" step="1" value="10"></div>
- <div class="control"><div class="control-head"><label for="twist">Twist variation</label><span class="value" id="twistVal"></span></div><input id="twist" type="range" min="0" max="50" step="1" value="10"></div>
- <div class="control"><div class="control-head"><label for="cycles">Twist cycles</label><span class="value" id="cyclesVal"></span></div><input id="cycles" type="range" min="1" max="5" step="1" value="1"></div>
+ <div class="control"><div class="control-head"><label for="twist">Twist variation</label><span class="value" id="twistVal"></span></div><input id="twist" type="range" min="0" max="90" step="1" value="10"></div>
+ <div class="control"><div class="control-head"><label for="cycles">Twist cycles</label><span class="value" id="cyclesVal"></span></div><input id="cycles" type="range" min="1" max="12" step="1" value="1"></div>
+<div class="control"><div class="control-head"><label for="sharp">Wave sharpness (sine to zigzag)</label><span class="value" id="sharpVal"></span></div><input id="sharp" type="range" min="0" max="100" step="5" value="0"></div>
+<div class="control"><div class="control-head"><label for="rip">Secondary ripple amplitude</label><span class="value" id="ripVal"></span></div><input id="rip" type="range" min="0" max="40" step="1" value="0"></div>
+<div class="control"><div class="control-head"><label for="ripC">Secondary ripple cycles</label><span class="value" id="ripCVal"></span></div><input id="ripC" type="range" min="1" max="24" step="1" value="7"></div>
  <div class="control"><div class="control-head"><label for="smooth">Surface smoothing (sub-steps per interval)</label><span class="value" id="smoothVal"></span></div><input id="smooth" type="range" min="1" max="8" step="1" value="4"></div>
  <hr class="divider">
  <div class="section-title">Wavy OD</div>
@@ -87,7 +90,7 @@ footer{padding:0 15px 16px;color:var(--muted);font-size:11px}
  <label class="check"><input id="fusionPair" type="checkbox" checked> Match Fusion loft (pair each flute with nearest flute)</label>
  <label class="check"><input id="showBore" type="checkbox" checked> Show central bore</label>
  <label class="check"><input id="wire" type="checkbox"> Show mesh edges</label>
- <div class="actions"><button class="primary" id="reset">Reset defaults</button><button id="save">Export preview STL</button></div>
+ <div class="actions"><button class="primary" id="reset">Reset defaults</button><button id="meander">Meander preset</button><button id="save">Export preview STL</button></div>
  <div class="small">Drag to orbit · Scroll to zoom · Right-drag to pan. STL is a triangulated preview mesh, not a Fusion feature tree.</div>
 </aside>
 <main>
@@ -144,19 +147,25 @@ let lastConfig = null;
 function cfg(){
  const v=id=>Number($(id).value);
  return {h:v('fluteHeight'), apex:v('apex'), n:Math.max(1,Math.floor(v('flutes'))), id:v('id'), t:v('thickness'),
-  twist:v('twist'), cycles:Math.max(1,Math.floor(v('cycles'))), revs:Math.max(1,Math.floor(v('revs'))),
+  twist:v('twist'), cycles:Math.max(1,Math.floor(v('cycles'))), revs:Math.max(0,v('revs')),
   intervals:Math.max(1,Math.floor(v('intervals'))), sub:Math.max(1,Math.floor(v('smooth'))), fusionPair:$('fusionPair').checked, total:Math.max(1,v('totalLength')),
   count:Math.max(1,Math.floor(v('patternCount'))), offset:Math.max(0,v('offset')), bore:$('showBore').checked,
-  amp:Math.max(0,v('waveAmp')), waves:Math.max(1,Math.floor(v('waveCycles'))), wavePhase:v('wavePhase'), auto:$('autoRefine').checked};
+  amp:Math.max(0,v('waveAmp')), waves:Math.max(1,Math.floor(v('waveCycles'))), wavePhase:v('wavePhase'), auto:$('autoRefine').checked, sharp:v('sharp')/100, rip:v('rip'), ripC:Math.max(1,Math.floor(v('ripC')))};
 }
-function phase(f,c){return 2*Math.PI*c.revs*f+(c.twist*Math.PI/180)*Math.sin(2*Math.PI*c.cycles*f);}
+const triWave=w=>2/Math.PI*Math.asin(Math.sin(w));
+function phase(f,c){
+ const w=2*Math.PI*c.cycles*f;
+ return 2*Math.PI*c.revs*f+(c.twist*Math.PI/180)*((1-c.sharp)*Math.sin(w)+c.sharp*triWave(w))+(c.rip*Math.PI/180)*Math.sin(2*Math.PI*c.ripC*f);
+}
 const MIN_WALL=0.8; // mm, same as MIN_WALL_MM in the Fusion script
 function radiusAt(f,c){return (c.id+c.t+c.amp*Math.sin(2*Math.PI*c.waves*f+c.wavePhase*Math.PI/180))/2;}
 function maxStep(N,c){let m=0;for(let k=0;k<N;k++)m=Math.max(m,Math.abs(phase((k+1)/N,c)-phase(k/N,c)));return m;}
 function totalIntervalsFor(c){
- let N=c.revs*c.intervals;
+ let N=Math.max(Math.ceil(Math.max(c.revs,1)*c.intervals),c.revs<1?12*c.cycles:0);
  if(!c.auto)return N;
  if(c.amp>0)N=Math.max(N,12*c.waves);
+ if(c.twist>0)N=Math.max(N,8*c.cycles);
+ if(c.rip>0)N=Math.max(N,8*c.ripC);
  const limit=.95*Math.PI/c.n; // under half a flute pitch
  while(maxStep(N,c)>limit)N++;
  return N;
@@ -282,7 +291,7 @@ function validate(c){
  if(c.total<=0 || c.count<1)errors.push('Total length and pattern count must be positive.');
  if(c.h<=0)errors.push('Flute height must be positive.');
  if(!(c.apex>0&&c.apex<180))errors.push('Apex angle must be between 0 and 180 degrees.');
- if(c.twist*Math.PI/180*c.cycles>=c.revs&&c.twist>0)errors.push('Twist settings may reverse or stall the phase. Reduce twist variation or cycles.');
+ 
  const wall=(c.t-c.amp)/2;
  if(wall<MIN_WALL-1e-9)errors.push(`The OD wave leaves a ${wall.toFixed(2)} mm wall; the minimum is ${MIN_WALL} mm. Reduce the amplitude or increase the thickness.`);
  else for(const od of [c.id+c.t-c.amp, c.id+c.t+c.amp]){
@@ -380,18 +389,23 @@ function exportSTL(){
 }
 function updateLabels(){
  const pairs={fluteHeight:['fluteHeightVal',v=>v.toFixed(1)+' mm'],apex:['apexVal',v=>v+'°'],flutes:['flutesVal',v=>v],
- twist:['twistVal',v=>v+'°'],waveAmp:['waveAmpVal',v=>v.toFixed(1)+' mm'],waveCycles:['waveCyclesVal',v=>v],wavePhase:['wavePhaseVal',v=>v+'°'],cycles:['cyclesVal',v=>v],revs:['revsVal',v=>v],intervals:['intervalsVal',v=>v],smooth:['smoothVal',v=>v+'×']};
+ twist:['twistVal',v=>v+'°'],waveAmp:['waveAmpVal',v=>v.toFixed(1)+' mm'],waveCycles:['waveCyclesVal',v=>v],wavePhase:['wavePhaseVal',v=>v+'°'],cycles:['cyclesVal',v=>v],revs:['revsVal',v=>v],intervals:['intervalsVal',v=>v],smooth:['smoothVal',v=>v+'×'],sharp:['sharpVal',v=>v+'%'],rip:['ripVal',v=>v+'°'],ripC:['ripCVal',v=>v]};
  for(const [id,[label,fmt]] of Object.entries(pairs))$(label).textContent=fmt(Number($(id).value));
 }
 function schedule(){updateLabels();clearTimeout(debounce);debounce=setTimeout(renderModel,100);}
 document.querySelectorAll('input').forEach(el=>el.addEventListener('input',schedule));
 $('showBore').addEventListener('change',schedule);$('fusionPair').addEventListener('change',schedule);$('autoRefine').addEventListener('change',schedule);$('wire').addEventListener('change',schedule);
 $('reset').addEventListener('click',()=>{
- const values={fluteHeight:1.5,apex:50,flutes:20,id:18.8,thickness:4,twist:10,cycles:1,revs:1,intervals:10,smooth:4,totalLength:100,patternCount:2,offset:.01,waveAmp:2,waveCycles:2,wavePhase:0};
+ const values={fluteHeight:1.5,apex:50,flutes:20,id:18.8,thickness:4,twist:10,cycles:1,revs:1,intervals:10,smooth:4,totalLength:100,patternCount:2,offset:.01,waveAmp:2,waveCycles:2,wavePhase:0,sharp:0,rip:0,ripC:7};
  for(const [id,v] of Object.entries(values))$(id).value=v;
  $('preset').value='Custom';$('showBore').checked=true;$('fusionPair').checked=true;$('autoRefine').checked=true;$('wire').checked=false;schedule();
 });
 $('save').addEventListener('click',exportSTL);
+$('meander').addEventListener('click',()=>{
+ const v={revs:0,twist:30,cycles:4,sharp:60,rip:8,ripC:9};
+ for(const [id,x] of Object.entries(v))$(id).value=x;
+ $('preset').value='Custom';schedule();
+});
 const PRESETS={Bold:[35,1],Balanced:[25,1],Extreme:[50,1],Ripple:[12,3]}; // [twist variation °, twist cycles] from the Fusion script
 $('preset').addEventListener('change',()=>{const v=PRESETS[$('preset').value];if(v){$('twist').value=v[0];$('cycles').value=v[1];}schedule();});
 ['twist','cycles'].forEach(id=>$(id).addEventListener('input',()=>{$('preset').value='Custom';}));
