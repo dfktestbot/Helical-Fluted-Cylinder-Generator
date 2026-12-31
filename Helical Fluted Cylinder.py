@@ -32,6 +32,16 @@ INTERVALS_PER_REV = 10
 TWIST_VARIATION = 10
 TWIST_CYCLES = 1       
 
+# Wavy OD along the height (sine wave, per patterned section).
+# OD(z) = OD + amplitude * sin(2*pi*cycles*z/LENGTH + phase)
+OD_WAVE_AMPLITUDE_MM = 2.0   # +/- change in diameter; 0 = straight
+OD_WAVE_CYCLES = 2           # whole waves per section, so sections join
+OD_WAVE_PHASE_DEG = 0.0      # shifts where the wave starts
+MIN_WALL_MM = 0.8            # thinnest allowed radial wall
+
+# Adds loft sections when needed to follow the twist and the wave.
+AUTO_REFINE_INTERVALS = True
+
 CUT_BORE_AFTER_LOFT = True
 
 # Validation settings
@@ -135,6 +145,33 @@ def validate_parameters(ui):
             "Reduce TWIST_VARIATION or TWIST_CYCLES."
         )
 
+    if OD_WAVE_AMPLITUDE_MM < 0:
+        errors.append("OD wave amplitude cannot be negative.")
+    if int(OD_WAVE_CYCLES) != OD_WAVE_CYCLES or OD_WAVE_CYCLES < 1:
+        errors.append("OD wave cycles must be a positive integer.")
+
+    if not errors:
+        min_wall = (OD - OD_WAVE_AMPLITUDE_MM - ID) / 2.0
+        if min_wall < MIN_WALL_MM - 1e-9:
+            errors.append(
+                "The OD wave leaves a {:.2f} mm wall; the minimum is {:.2f} mm. "
+                "Reduce the amplitude or increase the thickness.".format(
+                    min_wall, MIN_WALL_MM))
+
+    if not errors:
+        # Flutes must fit at both the narrowest and widest OD.
+        pitch = 2.0 * math.pi / FLUTE_COUNT
+        for diameter in (OD - OD_WAVE_AMPLITUDE_MM, OD + OD_WAVE_AMPLITUDE_MM):
+            try:
+                lower, tip, upper = make_flute(
+                    diameter / 2.0, FLUTE_HEIGHT,
+                    math.radians(APEX_ANGLE_DEG), 0.0)
+                if 2.0 * math.atan2(upper[1], upper[0]) >= pitch:
+                    errors.append(
+                        "Flutes overlap where OD = {:.2f} mm.".format(diameter))
+            except ValueError as exc:
+                errors.append(str(exc))
+
     if errors:
         ui.messageBox(
             "Invalid parameters:\n\n" + "\n".join(errors),
@@ -142,14 +179,15 @@ def validate_parameters(ui):
         )
         return False
 
-    profile_count = REVOLUTIONS * INTERVALS_PER_REV + 1
-    twist_step_deg = 360.0 / INTERVALS_PER_REV
+    profile_count = get_total_intervals() + 1
+    twist_step_deg = max_twist_step_deg(profile_count - 1)
     pattern_spacing = LENGTH - PATTERN_SPACING_OFFSET_MM
 
-    if twist_step_deg > 30:
+    if twist_step_deg >= 180.0 / FLUTE_COUNT:
         warnings.append(
-            "Each loft interval rotates more than 30 degrees. "
-            "Consider increasing INTERVALS_PER_REV."
+            "Loft sections rotate up to {:.1f} degrees, at least half a flute "
+            "pitch, so ridges may connect wrongly. Enable auto-refine or "
+            "increase intervals.".format(twist_step_deg)
         )
 
     if profile_count > WARN_IF_MORE_THAN_PROFILES:
@@ -163,7 +201,7 @@ def validate_parameters(ui):
         "Length: {:.3f} mm\n"
         "Nominal OD: {:.3f} mm\n"
         "Bore ID: {:.3f} mm\n"
-        "Flute-tip diameter: {:.3f} mm\n"
+        "Max flute-tip diameter: {:.3f} mm\n"
         "Flutes: {}\n"
         "Base revolutions: {}\n"
         "Twist variation: {:.3f} degrees\n"
@@ -173,7 +211,7 @@ def validate_parameters(ui):
         "Pattern count: {}\n"
         "Pattern spacing: {:.3f} mm"
     ).format(
-        LENGTH, OD, ID, OD + 2 * FLUTE_HEIGHT,
+        LENGTH, OD, ID, OD + OD_WAVE_AMPLITUDE_MM + 2 * FLUTE_HEIGHT,
         FLUTE_COUNT, REVOLUTIONS, TWIST_VARIATION,
         TWIST_CYCLES, INTERVALS_PER_REV,
         profile_count, PATTERN_COUNT, pattern_spacing
@@ -207,6 +245,37 @@ def calculate_phase(fraction):
         + variation_rad
         * math.sin(2.0 * math.pi * TWIST_CYCLES * fraction)
     )
+
+
+def calculate_radius(fraction):
+    wave = math.sin(
+        2.0 * math.pi * OD_WAVE_CYCLES * fraction
+        + math.radians(OD_WAVE_PHASE_DEG)
+    )
+    return (OD + OD_WAVE_AMPLITUDE_MM * wave) / 2.0
+
+
+def max_twist_step_deg(intervals):
+    return max(
+        abs(math.degrees(
+            calculate_phase((i + 1) / float(intervals))
+            - calculate_phase(i / float(intervals))
+        ))
+        for i in range(intervals)
+    )
+
+
+def get_total_intervals():
+    intervals = int(REVOLUTIONS * INTERVALS_PER_REV)
+    if not AUTO_REFINE_INTERVALS:
+        return intervals
+    if OD_WAVE_AMPLITUDE_MM > 0:
+        intervals = max(intervals, 12 * int(OD_WAVE_CYCLES))
+    # Keep each step under half a flute pitch (with a 5% margin).
+    limit = 0.95 * 180.0 / FLUTE_COUNT
+    while max_twist_step_deg(intervals) > limit:
+        intervals += 1
+    return intervals
 
 
 # ============================================================
@@ -360,7 +429,7 @@ def create_debug_summary_sketch(component):
     )
     summary_sketch.name = "DEBUG - Configuration Summary"
 
-    profile_count = int(REVOLUTIONS * INTERVALS_PER_REV) + 1
+    profile_count = get_total_intervals() + 1
     spacing_mm = LENGTH - PATTERN_SPACING_OFFSET_MM
     expected_patterned_span = (
         LENGTH + (PATTERN_COUNT - 1) * spacing_mm
@@ -406,7 +475,10 @@ def create_debug_summary_sketch(component):
         "Bore ID: {:.3f}".format(ID),
         "Wall thickness: {:.3f}".format(THICKNESS),
         "Nominal OD: {:.3f}".format(OD),
-        "Flute-tip diameter: {:.3f}".format(OD + 2.0 * FLUTE_HEIGHT),
+        "Max flute-tip diameter: {:.3f}".format(
+            OD + OD_WAVE_AMPLITUDE_MM + 2.0 * FLUTE_HEIGHT),
+        "OD wave: +/-{:.3f}, {} cycles, {:.1f} deg phase".format(
+            OD_WAVE_AMPLITUDE_MM, OD_WAVE_CYCLES, OD_WAVE_PHASE_DEG),
         "",
         "FLUTE GEOMETRY",
         "Flute height: {:.3f} mm".format(FLUTE_HEIGHT),
@@ -451,7 +523,7 @@ def create_debug_summary_sketch(component):
 
     # Put the debug text beside the first cross-section, not over the part.
     # Coordinates and text height are in Fusion's internal centimeter units.
-    offset_mm = OD / 2.0 + FLUTE_HEIGHT + 10.0
+    offset_mm = (OD + OD_WAVE_AMPLITUDE_MM) / 2.0 + FLUTE_HEIGHT + 10.0
     text_x = mm(offset_mm)
     text_y = mm(offset_mm)
     box_width = mm(125.0)
@@ -486,7 +558,7 @@ def create_fluted_loft(component):
     )
     loft_input.isSolid = True
 
-    total_intervals = int(REVOLUTIONS * INTERVALS_PER_REV)
+    total_intervals = get_total_intervals()
 
     # Create the isolated debug sketch first, as the initial sketch of the whole
     # process. It is not added to loft_input or any later feature.
@@ -504,7 +576,7 @@ def create_fluted_loft(component):
             component,
             z_mm,
             phase,
-            OD / 2.0,
+            calculate_radius(fraction),
             FLUTE_HEIGHT,
             APEX_ANGLE_DEG,
             int(FLUTE_COUNT)
@@ -678,6 +750,12 @@ class _ParameterDialogCreatedHandler(adsk.core.CommandCreatedEventHandler):
             _add_string_input(inputs, "twist_variation", "Twist variation (degrees)", TWIST_VARIATION)
             _add_string_input(inputs, "twist_cycles", "Twist cycles", TWIST_CYCLES)
 
+            # Wavy OD
+            _add_string_input(inputs, "wave_amplitude", "OD wave amplitude (+/- mm)", OD_WAVE_AMPLITUDE_MM)
+            _add_string_input(inputs, "wave_cycles", "OD wave cycles per section", OD_WAVE_CYCLES)
+            _add_string_input(inputs, "wave_phase", "OD wave phase (degrees)", OD_WAVE_PHASE_DEG)
+            inputs.addBoolValueInput("auto_refine", "Auto-refine loft intervals", True, "", AUTO_REFINE_INTERVALS)
+
             inputs.addBoolValueInput("cut_bore", "Cut central bore after loft", True, "", CUT_BORE_AFTER_LOFT)
             inputs.addBoolValueInput("confirm_warnings", "Ask before building with warnings", True, "", ASK_BEFORE_BUILDING_WITH_WARNINGS)
             _add_string_input(inputs, "profile_warning", "Warn above this profile count", WARN_IF_MORE_THAN_PROFILES)
@@ -736,6 +814,8 @@ class _ParameterDialogExecuteHandler(adsk.core.CommandEventHandler):
         global REVOLUTIONS, INTERVALS_PER_REV, TWIST_VARIATION, TWIST_CYCLES
         global CUT_BORE_AFTER_LOFT, ASK_BEFORE_BUILDING_WITH_WARNINGS
         global WARN_IF_MORE_THAN_PROFILES
+        global OD_WAVE_AMPLITUDE_MM, OD_WAVE_CYCLES, OD_WAVE_PHASE_DEG
+        global AUTO_REFINE_INTERVALS
 
         app = adsk.core.Application.get()
         ui = app.userInterface
@@ -754,6 +834,10 @@ class _ParameterDialogExecuteHandler(adsk.core.CommandEventHandler):
             INTERVALS_PER_REV = _number(inputs, "intervals", int)
             TWIST_VARIATION = _number(inputs, "twist_variation")
             TWIST_CYCLES = _number(inputs, "twist_cycles", int)
+            OD_WAVE_AMPLITUDE_MM = _number(inputs, "wave_amplitude")
+            OD_WAVE_CYCLES = _number(inputs, "wave_cycles", int)
+            OD_WAVE_PHASE_DEG = _number(inputs, "wave_phase")
+            AUTO_REFINE_INTERVALS = inputs.itemById("auto_refine").value
             CUT_BORE_AFTER_LOFT = inputs.itemById("cut_bore").value
             ASK_BEFORE_BUILDING_WITH_WARNINGS = inputs.itemById("confirm_warnings").value
             WARN_IF_MORE_THAN_PROFILES = _number(inputs, "profile_warning", int)
@@ -801,7 +885,7 @@ class _ParameterDialogExecuteHandler(adsk.core.CommandEventHandler):
                 "Pattern spacing: {:.3f} mm".format(
                     TOTAL_LENGTH, LENGTH, OD, ID, FLUTE_COUNT, REVOLUTIONS,
                     TWIST_VARIATION, TWIST_CYCLES,
-                    int(REVOLUTIONS * INTERVALS_PER_REV) + 1,
+                    get_total_intervals() + 1,
                     PATTERN_COUNT, spacing_mm
                 ),
                 "Helical Fluted Cylinder"
