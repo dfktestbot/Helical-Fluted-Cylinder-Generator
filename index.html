@@ -74,6 +74,12 @@ footer{padding:0 15px 16px;color:var(--muted);font-size:11px}
  <div class="control"><div class="control-head"><label for="cycles">Twist cycles</label><span class="value" id="cyclesVal"></span></div><input id="cycles" type="range" min="1" max="5" step="1" value="1"></div>
  <div class="control"><div class="control-head"><label for="smooth">Surface smoothing (sub-steps per interval)</label><span class="value" id="smoothVal"></span></div><input id="smooth" type="range" min="1" max="8" step="1" value="4"></div>
  <hr class="divider">
+ <div class="section-title">Wavy OD</div>
+ <div class="control"><div class="control-head"><label for="waveAmp">OD wave amplitude (±)</label><span class="value" id="waveAmpVal"></span></div><input id="waveAmp" type="range" min="0" max="10" step="0.1" value="2"></div>
+ <div class="control"><div class="control-head"><label for="waveCycles">Wave cycles per section</label><span class="value" id="waveCyclesVal"></span></div><input id="waveCycles" type="range" min="1" max="12" step="1" value="2"></div>
+ <div class="control"><div class="control-head"><label for="wavePhase">Wave phase</label><span class="value" id="wavePhaseVal"></span></div><input id="wavePhase" type="range" min="0" max="360" step="5" value="0"></div>
+ <label class="check"><input id="autoRefine" type="checkbox" checked> Auto-refine loft intervals</label>
+ <hr class="divider">
  <div class="section-title">Pattern spacing</div>
  <div class="fields">
   <div class="field"><label for="offset">Pattern spacing offset (mm)</label><input id="offset" type="number" min="0" max="2" step=".01" value=".01"></div>
@@ -93,8 +99,8 @@ footer{padding:0 15px 16px;color:var(--muted);font-size:11px}
   <button class="active" data-view="perspective">Perspective</button><button data-view="side">Side</button><button data-view="end">End</button><button data-view="front">Front</button><button id="fit">Fit model</button>
  </div>
  <div class="metrics">
-  <div class="metric"><span>Nominal OD</span><strong id="odMetric">22.80 mm</strong></div>
-  <div class="metric"><span>Flute-tip diameter</span><strong id="tipMetric">25.80 mm</strong></div>
+  <div class="metric"><span>OD (min–max)</span><strong id="odMetric">20.80–24.80 mm</strong></div>
+  <div class="metric"><span>Max flute-tip diameter</span><strong id="tipMetric">27.80 mm</strong></div>
   <div class="metric"><span>Length per section</span><strong id="sectionMetric">50.00 mm</strong></div>
   <div class="metric"><span>Loft profiles / section</span><strong id="profilesMetric">11</strong></div>
  </div>
@@ -140,9 +146,21 @@ function cfg(){
  return {h:v('fluteHeight'), apex:v('apex'), n:Math.max(1,Math.floor(v('flutes'))), id:v('id'), t:v('thickness'),
   twist:v('twist'), cycles:Math.max(1,Math.floor(v('cycles'))), revs:Math.max(1,Math.floor(v('revs'))),
   intervals:Math.max(1,Math.floor(v('intervals'))), sub:Math.max(1,Math.floor(v('smooth'))), fusionPair:$('fusionPair').checked, total:Math.max(1,v('totalLength')),
-  count:Math.max(1,Math.floor(v('patternCount'))), offset:Math.max(0,v('offset')), bore:$('showBore').checked};
+  count:Math.max(1,Math.floor(v('patternCount'))), offset:Math.max(0,v('offset')), bore:$('showBore').checked,
+  amp:Math.max(0,v('waveAmp')), waves:Math.max(1,Math.floor(v('waveCycles'))), wavePhase:v('wavePhase'), auto:$('autoRefine').checked};
 }
 function phase(f,c){return 2*Math.PI*c.revs*f+(c.twist*Math.PI/180)*Math.sin(2*Math.PI*c.cycles*f);}
+const MIN_WALL=0.8; // mm, same as MIN_WALL_MM in the Fusion script
+function radiusAt(f,c){return (c.id+c.t+c.amp*Math.sin(2*Math.PI*c.waves*f+c.wavePhase*Math.PI/180))/2;}
+function maxStep(N,c){let m=0;for(let k=0;k<N;k++)m=Math.max(m,Math.abs(phase((k+1)/N,c)-phase(k/N,c)));return m;}
+function totalIntervalsFor(c){
+ let N=c.revs*c.intervals;
+ if(!c.auto)return N;
+ if(c.amp>0)N=Math.max(N,12*c.waves);
+ const limit=.95*Math.PI/c.n; // under half a flute pitch
+ while(maxStep(N,c)>limit)N++;
+ return N;
+}
 function flute(radius,height,apex,angle){
  const tipR=radius+height, half=apex*Math.PI/360;
  const disc=radius*radius-tipR*tipR*Math.sin(half)**2;
@@ -152,8 +170,8 @@ function flute(radius,height,apex,angle){
  const rotate=(px,py)=>[px*Math.cos(angle)-py*Math.sin(angle),px*Math.sin(angle)+py*Math.cos(angle)];
  return [rotate(x,-y),rotate(tipR,0),rotate(x,y)];
 }
-function profilePoints(c, ph, samplesPerArc=5){
- const R=(c.id+c.t)/2, pitch=2*Math.PI/c.n, pts=[];
+function profilePoints(c, ph, R, samplesPerArc=5){
+ const pitch=2*Math.PI/c.n, pts=[];
  for(let i=0;i<c.n;i++){
   const [lo,tip,up]=flute(R,c.h,c.apex,ph+i*pitch);
   pts.push([lo[0],lo[1]],[tip[0],tip[1]],[up[0],up[1]]);
@@ -167,7 +185,7 @@ function profilePoints(c, ph, samplesPerArc=5){
  return pts;
 }
 function buildSection(c, sectionLen, originZ, material){
- const totalIntervals=c.revs*c.intervals;
+ const totalIntervals=totalIntervalsFor(c);
  const rings=totalIntervals+1;
  const pointsPerRing=c.n*(3+4); // 3 flute vertices plus four arc samples per flute
  const positions=[], indices=[];
@@ -180,7 +198,7 @@ function buildSection(c, sectionLen, originZ, material){
   // larger than half a pitch is read as a step of (step - n*pitch): the helix is lost.
   if(k===0||!c.fusionPair)eff=raw; else {const d=raw-prevRaw; eff+=d-pitchA*Math.round(d/pitchA);}
   prevRaw=raw;
-  ringCache.push(profilePoints(c,eff,5));
+  ringCache.push(profilePoints(c,eff,radiusAt(k/totalIntervals,c),5));
  }
  const P=ringCache[0].length;
  // Fusion's loft passes a smooth surface through the section profiles, whereas straight
@@ -265,17 +283,20 @@ function validate(c){
  if(c.h<=0)errors.push('Flute height must be positive.');
  if(!(c.apex>0&&c.apex<180))errors.push('Apex angle must be between 0 and 180 degrees.');
  if(c.twist*Math.PI/180*c.cycles>=c.revs&&c.twist>0)errors.push('Twist settings may reverse or stall the phase. Reduce twist variation or cycles.');
- try{
-  const R=(c.id+c.t)/2, pts=flute(R,c.h,c.apex,0), span=Math.atan2(pts[2][1],pts[2][0])-Math.atan2(pts[0][1],pts[0][0]), pitch=2*Math.PI/c.n;
-  if(span>=pitch)errors.push(`Adjacent flutes overlap: angular span ${(span*180/Math.PI).toFixed(2)}° exceeds flute pitch ${(pitch*180/Math.PI).toFixed(2)}°.`);
- }catch(e){errors.push(e.message);}
- {
-  const N=c.revs*c.intervals, half=Math.PI/c.n; let maxStep=0;
-  for(let k=0;k<N;k++)maxStep=Math.max(maxStep,Math.abs(phase((k+1)/N,c)-phase(k/N,c)));
-  if(maxStep>=half)warnings.push(`Twist step between sections is up to ${(maxStep*180/Math.PI).toFixed(1)}°, but half a flute pitch is only ${(half*180/Math.PI).toFixed(1)}°. Fusion's loft will pair each flute with the nearest flute and the helix collapses to a small wobble. Use more than ${2*c.n} intervals per revolution (more if twist variation is large).`);
+ const wall=(c.t-c.amp)/2;
+ if(wall<MIN_WALL-1e-9)errors.push(`The OD wave leaves a ${wall.toFixed(2)} mm wall; the minimum is ${MIN_WALL} mm. Reduce the amplitude or increase the thickness.`);
+ else for(const od of [c.id+c.t-c.amp, c.id+c.t+c.amp]){
+  try{
+   const pts=flute(od/2,c.h,c.apex,0), span=2*Math.atan2(pts[2][1],pts[2][0]), pitch=2*Math.PI/c.n;
+   if(span>=pitch){errors.push(`Flutes overlap where OD = ${od.toFixed(2)} mm: span ${(span*180/Math.PI).toFixed(2)}°, pitch ${(pitch*180/Math.PI).toFixed(2)}°.`);break;}
+  }catch(e){errors.push(e.message);break;}
  }
- if(360/c.intervals>30)warnings.push('Each interval rotates more than 30°. Increase intervals for a smoother loft approximation.');
- if(c.revs*c.intervals+1>200)warnings.push('High profile count; preview mesh may be slower.');
+ {
+  const N=totalIntervalsFor(c), half=Math.PI/c.n, step=maxStep(N,c);
+  if(step>=half)warnings.push(`Twist step between sections is up to ${(step*180/Math.PI).toFixed(1)}°, but half a flute pitch is only ${(half*180/Math.PI).toFixed(1)}°. Fusion's loft will pair each flute with the nearest flute and the helix collapses to a small wobble. Use more than ${2*c.n} intervals per revolution (more if twist variation is large).`);
+ }
+ if(!c.auto&&360/c.intervals>30)warnings.push('Each interval rotates more than 30°. Increase intervals for a smoother loft approximation.');
+ if(totalIntervalsFor(c)+1>200)warnings.push('High profile count; preview mesh may be slower.');
  if(c.id>=c.id+c.t)errors.push('Bore ID must be smaller than nominal OD.');
  return {errors,warnings};
 }
@@ -284,8 +305,8 @@ function renderModel(){
  clearGroup(modelGroup);clearGroup(edgeGroup);currentMeshes=[];
  $('status').className=''; $('status').textContent='Building preview mesh…';
  const check=validate(c);
- const R=(c.id+c.t)/2, od=2*R, tip=od+2*c.h, sectionLen=c.total/c.count, profiles=c.revs*c.intervals+1;
- $('odMetric').textContent=od.toFixed(2)+' mm';$('tipMetric').textContent=tip.toFixed(2)+' mm';
+ const R=(c.id+c.t)/2, od=2*R, tip=od+c.amp+2*c.h, sectionLen=c.total/c.count, profiles=totalIntervalsFor(c)+1;
+ $('odMetric').textContent=(c.amp?(od-c.amp).toFixed(2)+'–'+(od+c.amp).toFixed(2):od.toFixed(2))+' mm';$('tipMetric').textContent=tip.toFixed(2)+' mm';
  $('sectionMetric').textContent=sectionLen.toFixed(2)+' mm';$('profilesMetric').textContent=profiles;
  if(check.errors.length){
   $('status').className='bad';$('status').textContent='Geometry issues: '+check.errors.join(' ');
@@ -306,10 +327,10 @@ function renderModel(){
   }
   const actualLength=sectionLen+(visibleCount-1)*step;
   const spanData=(()=>{
-   const pts=flute(R,c.h,c.apex,0);return (Math.atan2(pts[2][1],pts[2][0])-Math.atan2(pts[0][1],pts[0][0]))*180/Math.PI;
+   const pts=flute(R-c.amp/2,c.h,c.apex,0);return (Math.atan2(pts[2][1],pts[2][0])-Math.atan2(pts[0][1],pts[0][0]))*180/Math.PI;
   })();
   if(check.warnings.length){$('status').className='warn';$('status').textContent=check.warnings.join(' ');}
-  else $('status').textContent=`Preview generated. Flute span ${spanData.toFixed(2)}°; flute pitch ${(360/c.n).toFixed(2)}°. Approximate assembled length ${actualLength.toFixed(2)} mm.`;
+  else $('status').textContent=`Preview generated. Max flute span ${spanData.toFixed(2)}°; flute pitch ${(360/c.n).toFixed(2)}°. Approximate assembled length ${actualLength.toFixed(2)} mm.`;
   $('renderInfo').textContent=`${c.n} flutes · ${profiles} loft profiles per section (${c.sub}× smoothing) · ${visibleCount} section(s)`;
   if($('wire').checked)edgeGroup.position.copy(modelGroup.position);
   fitCamera();
@@ -359,16 +380,16 @@ function exportSTL(){
 }
 function updateLabels(){
  const pairs={fluteHeight:['fluteHeightVal',v=>v.toFixed(1)+' mm'],apex:['apexVal',v=>v+'°'],flutes:['flutesVal',v=>v],
- twist:['twistVal',v=>v+'°'],cycles:['cyclesVal',v=>v],revs:['revsVal',v=>v],intervals:['intervalsVal',v=>v],smooth:['smoothVal',v=>v+'×']};
+ twist:['twistVal',v=>v+'°'],waveAmp:['waveAmpVal',v=>v.toFixed(1)+' mm'],waveCycles:['waveCyclesVal',v=>v],wavePhase:['wavePhaseVal',v=>v+'°'],cycles:['cyclesVal',v=>v],revs:['revsVal',v=>v],intervals:['intervalsVal',v=>v],smooth:['smoothVal',v=>v+'×']};
  for(const [id,[label,fmt]] of Object.entries(pairs))$(label).textContent=fmt(Number($(id).value));
 }
 function schedule(){updateLabels();clearTimeout(debounce);debounce=setTimeout(renderModel,100);}
 document.querySelectorAll('input').forEach(el=>el.addEventListener('input',schedule));
-$('showBore').addEventListener('change',schedule);$('fusionPair').addEventListener('change',schedule);$('wire').addEventListener('change',schedule);
+$('showBore').addEventListener('change',schedule);$('fusionPair').addEventListener('change',schedule);$('autoRefine').addEventListener('change',schedule);$('wire').addEventListener('change',schedule);
 $('reset').addEventListener('click',()=>{
- const values={fluteHeight:1.5,apex:50,flutes:20,id:18.8,thickness:4,twist:10,cycles:1,revs:1,intervals:10,smooth:4,totalLength:100,patternCount:2,offset:.01};
+ const values={fluteHeight:1.5,apex:50,flutes:20,id:18.8,thickness:4,twist:10,cycles:1,revs:1,intervals:10,smooth:4,totalLength:100,patternCount:2,offset:.01,waveAmp:2,waveCycles:2,wavePhase:0};
  for(const [id,v] of Object.entries(values))$(id).value=v;
- $('preset').value='Custom';$('showBore').checked=true;$('fusionPair').checked=true;$('wire').checked=false;schedule();
+ $('preset').value='Custom';$('showBore').checked=true;$('fusionPair').checked=true;$('autoRefine').checked=true;$('wire').checked=false;schedule();
 });
 $('save').addEventListener('click',exportSTL);
 const PRESETS={Bold:[35,1],Balanced:[25,1],Extreme:[50,1],Ripple:[12,3]}; // [twist variation °, twist cycles] from the Fusion script
